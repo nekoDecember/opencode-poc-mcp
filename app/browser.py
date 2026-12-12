@@ -86,7 +86,7 @@ class Browser:
         return {"viewport": bbox, "page": {**bbox, "x": bbox["x"] + scroll["x"], "y": bbox["y"] + scroll["y"]},
                 "device_scale_factor": 1}
 
-    async def screenshot(self, mode: str, selector: str | None, highlight_selectors: list[str]) -> list:
+    async def screenshot(self, mode: str, selector: str | None, highlight_selectors: list[str], mask_selectors: list[str]) -> list:
         page = await self.get_page()
         output = self.images.new_path("browser")
         # 要素画像は先にスクロールする。座標は撮影直前の状態から取得する。
@@ -94,14 +94,20 @@ class Browser:
             if not selector:
                 raise ValueError("elementにはselectorが必要です。")
             await page.locator(selector).scroll_into_view_if_needed()
+        masks = []
+        for item in mask_selectors:
+            target = page.locator(item)
+            if not await target.count():
+                raise ValueError("隠す対象が見つからないため撮影を中止しました。")
+            masks.append(target)
         boxes = [(await self.boxes(s))["viewport"] for s in highlight_selectors]
         scroll = await page.evaluate("({x:scrollX,y:scrollY})")
         origin = {"x": 0, "y": 0}
         if mode == "element":
             origin = (await self.boxes(selector))["viewport"]
-            await page.locator(selector).screenshot(path=str(output), animations="disabled")
+            await page.locator(selector).screenshot(path=str(output), animations="disabled", mask=masks, mask_color="#000000")
         else:
-            await page.screenshot(path=str(output), full_page=mode == "full_page", animations="disabled")
+            await page.screenshot(path=str(output), full_page=mode == "full_page", animations="disabled", mask=masks, mask_color="#000000")
         metadata = self.images.metadata(output, "artifacts")
         marks = []
         for i, box in enumerate(boxes, 1):
@@ -114,7 +120,7 @@ class Browser:
                 marks.append(Mark(x=x, y=y, width=right - x, height=bottom - y, number=i))
         final = self.images.annotate(output, marks) if marks else output
         return self.images.content(final, "artifacts", original=metadata, mode=mode,
-                                   marks=[m.model_dump() for m in marks], url=page.url)
+                                   marks=[m.model_dump() for m in marks], mask_count=len(masks), url=page.url)
 
     async def save_state(self) -> dict:
         await self.get_page()

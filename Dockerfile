@@ -8,7 +8,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates fonts-noto-cjk tzdata \
     && pip install --no-cache-dir -r requirements.txt \
-    && playwright install --with-deps chromium \
+    && playwright install --with-deps --only-shell chromium \
     && chmod -R a+rX /ms-playwright \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 mcp \
@@ -17,7 +17,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 COPY app ./app
 COPY scripts ./scripts
 COPY config/config.example.toml ./config/config.example.toml
-RUN chmod +x /app/app/git_askpass.py
+COPY opencode.example.jsonc ./
+RUN chmod +x /app/app/git_askpass.py /app/scripts/admin.py \
+    && ln -s /app/scripts/admin.py /usr/local/bin/mcp-admin
 USER mcp
 EXPOSE 8000
 CMD ["python", "-m", "app.server"]

@@ -1,9 +1,18 @@
-.git
-.env
-.env.*
-.DS_Store
-.venv
-**/__pycache__
-data
-.smoke
-config/config.toml
+# アプリのコードと依存関係だけをビルドに送る。環境設定、作業用資料、画像は含めない。
+*
+!Dockerfile
+!requirements.txt
+!app/
+app/*
+!app/*.py
+!scripts/
+scripts/*
+!scripts/*.py
+!config/
+config/*
+!config/config.example.toml
+!app/static/
+!app/static/index.html
+!app/static/console.js
+!app/static/console.css
+!opencode.example.jsonc

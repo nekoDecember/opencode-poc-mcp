@@ -8,7 +8,6 @@ import shutil
 from typing import Literal
 from urllib.parse import urlsplit
 
-from mcp.server.fastmcp import FastMCP
 from playwright.async_api import Error as PlaywrightError
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -18,7 +17,10 @@ import uvicorn
 
 from .browser import Browser
 from .common import inside, load_config, normalize_proxy_env
-from .images import FORMATS, Images, Mark
+from .console import ManagedMCP
+from .documents import Documents
+from .images import FORMATS, Images, Mark, Region
+from .manual import Step, create_manual
 from .repositories import Repositories
 from .search import Search
 
@@ -26,6 +28,7 @@ normalize_proxy_env()
 config = load_config()
 images = Images(config)
 repos = Repositories(config)
+documents = Documents(config, repos)
 browser = Browser(config, images)
 search = Search(config)
 browser_lock = asyncio.Lock()
@@ -33,9 +36,10 @@ browser_lock = asyncio.Lock()
 
 # Docker内は全インターフェース、ホスト側はComposeで127.0.0.1に限定する。
 # セッション状態はブラウザ1個だけで保持する。複数workerにはしない。
-mcp = FastMCP("opencode-poc", host=config["server"]["host"], port=config["server"]["port"],
+mcp = ManagedMCP("opencode-poc", directory=documents.db.parent / "admin",
+              host=config["server"]["host"], port=config["server"]["port"],
               stateless_http=True, json_response=True,
-              instructions="画像・Git・日報・ブラウザ・公開語検索を提供します。解釈と文章化はクライアントで行ってください。")
+              instructions="mcp_statusで利用状況を確認できます。資料検索にはdocs_searchを使います。外部検索は公開語に限ります。")
 
 
 @mcp.custom_route("/health", methods=["GET"])
@@ -47,6 +51,46 @@ def bounded(value: int, maximum: int) -> int:
     if not 1 <= value <= maximum:
         raise ValueError(f"1〜{maximum}で指定してください。")
     return value
+
+
+@mcp.tool()
+async def mcp_status() -> dict:
+    """設定済みの機能、作業コピー、資料索引の状態を確認する。外部接続や認証のテストは行わない。"""
+    git = {}
+    for name, spec in config.get("repositories", {}).items():
+        git[name] = {"configured": repos.configured(name),
+                     "cloned": (repos.root / name / ".git").is_dir(),
+                     "writable": bool(spec.get("writable")), "daily": bool(spec.get("daily_file")),
+                     "credentials_set": all(bool(os.getenv(spec[k])) for k in ("username_env", "password_env") if k in spec)}
+    return {"screenshots_readable": os.access(images.roots["screenshots"], os.R_OK | os.X_OK),
+            "artifacts_writable": os.access(images.roots["artifacts"], os.W_OK),
+            "repositories": git, "documents": documents.status(),
+            "external_search": {"enabled": search.config["enabled"],
+                                "key_set": bool(os.getenv(search.config["api_key_env"]))},
+            "browser_secret_origins_configured": any(
+                browser.config.get("secret_origins", {}).get(key) and os.getenv(key)
+                for key in browser.config.get("secret_envs", []))}
+
+
+@mcp.tool()
+async def docs_index(source: str = "local") -> dict:
+    """手元の資料や同期済みのGit資料から検索用の索引を作る。資料の変更後に再実行する。"""
+    # 読み取り専用マウントの索引作成中も管理画面やヘルスチェックに応答する。
+    if source == "local":
+        return await asyncio.to_thread(documents.index, source)
+    return documents.index(source)
+
+
+@mcp.tool()
+async def docs_search(terms: list[str], sources: list[str] | None = None, limit: int = 5) -> dict:
+    """指定した語句をすべて含む節を資料から探す。日本語やAPI名を1〜6個指定。出典と抜粋を返す。外部送信なし。"""
+    return documents.search(terms, sources, bounded(limit, 30))
+
+
+@mcp.tool()
+async def docs_read(result_id: str) -> dict:
+    """検索結果のIDから該当する節の全文を読む。"""
+    return documents.read(result_id)
 
 
 @mcp.tool()
@@ -63,11 +107,24 @@ async def screenshot_get(path: str) -> list:
 
 @mcp.tool()
 async def screenshot_latest() -> list:
-    """最新のSnipping Tool画像をMCP画像コンテンツで返す。"""
+    """Snipping Toolで保存した最新の画像を取得する。"""
     recent = images.recent(1)
     if not recent:
         raise ValueError("保存画像がありません。Snipping Toolの自動保存先を確認してください。")
     return images.content(images.path("screenshots", recent[0]["path"]), "screenshots")
+
+
+@mcp.tool()
+async def artifact_list(limit: int = 10) -> dict:
+    """撮影、注釈、黒塗りで作成した画像の相対パス、時刻、寸法を新しい順に返す。"""
+    return {"images": images.recent(bounded(limit, 100), "artifacts")}
+
+
+@mcp.tool()
+async def image_redact(source: Literal["screenshots", "artifacts"], path: str, regions: list[Region]) -> list:
+    """指定矩形を不透明な黒で塗ったPNGを別保存して返す。元画像は残る。"""
+    output = images.redact(images.path(source, path), regions)
+    return images.content(output, "artifacts")
 
 
 @mcp.tool()
@@ -82,6 +139,12 @@ async def image_annotate(source: Literal["screenshots", "artifacts"], path: str,
     original = images.path(source, path)
     output = images.annotate(original, marks)
     return images.content(output, "artifacts", original=images.metadata(original, source))
+
+
+@mcp.tool()
+async def manual_create(repo: str, directory: str, title: str, steps: list[Step]) -> dict:
+    """新規フォルダに手順書と選んだ生成画像を保存する。既存ファイルの上書き、コミット、送信は行わない。"""
+    return create_manual(repos, images, repo, directory, title, steps)
 
 
 @mcp.tool()
@@ -175,6 +238,8 @@ async def repo_diff(repo: str, paths: list[str], staged: bool = False) -> dict:
 @mcp.tool()
 async def repo_commit(repo: str, paths: list[str], message: str, push: bool = True) -> dict:
     """今回変更したファイルpathsだけをコミットする。push既定はtrue。既定ブランチへの直接保存も可能。"""
+    if push and "repo_push" in mcp.disabled:
+        raise ValueError("Gitへの送信が無効です。手元に保存する場合はpush=falseを指定してください。")
     return repos.commit(repo, paths, message, push)
 
 
@@ -200,6 +265,13 @@ async def daily_history(repo: str, start: str, end: str, limit: int = 100,
 
 
 @mcp.tool()
+async def daily_changes(repo: str, start: str, end: str, limit: int = 10,
+                        clock: Literal["committer", "author"] = "committer") -> dict:
+    """JST期間内の日報の追加・削除行とチェック状態をSHA付きで返す。最大30コミット。省略時はdaily_diffで補う。"""
+    return repos.changes(repo, start, end, bounded(limit, 30), clock)
+
+
+@mcp.tool()
 async def daily_at(repo: str, commit: str) -> dict:
     """SHAで指定したコミット時点の日報本文と、Gitのauthor/committer日時・メッセージを返す。"""
     return repos.daily_at(repo, commit)
@@ -211,14 +283,19 @@ async def daily_diff(repo: str, commit: str) -> dict:
     return repos.daily_diff(repo, commit)
 
 
+@asynccontextmanager
+async def browser_page():
+    async with browser_lock:
+        yield await browser.get_page()
+
+
 @mcp.tool()
 async def browser_navigate(url: str) -> dict:
     """新しいChromiumでHTTP(S)のURLへ移動する。認証値を含むURLは使えない。"""
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("認証情報を含まないHTTP(S) URLを指定してください。")
-    async with browser_lock:
-        page = await browser.get_page()
+    async with browser_page() as page:
         response = await page.goto(url, wait_until="domcontentloaded")
         return {"url": page.url, "status": response.status if response else None, "title": await page.title()}
 
@@ -231,10 +308,18 @@ async def browser_snapshot(max_chars: int = 15000) -> dict:
 
 
 @mcp.tool()
+async def browser_wait(selector: str, state: Literal["visible", "hidden"] = "visible",
+                       timeout_ms: int = 10000) -> dict:
+    """保存完了の表示や読み込み中表示の消失を待つ。タイムアウトは最大30秒。"""
+    async with browser_page() as page:
+        await page.locator(selector).wait_for(state=state, timeout=bounded(timeout_ms, 30000))
+        return {"state": state}
+
+
+@mcp.tool()
 async def browser_click(selector: str) -> dict:
     """Playwright/CSS selectorで一意に選んだ要素をクリックする。"""
-    async with browser_lock:
-        page = await browser.get_page()
+    async with browser_page() as page:
         await page.locator(selector).click()
         return {"url": page.url}
 
@@ -242,8 +327,7 @@ async def browser_click(selector: str) -> dict:
 @mcp.tool()
 async def browser_fill(selector: str, value: str) -> dict:
     """入力欄やcontenteditableをvalueで置き換える。秘密情報にはbrowser_fill_secretを使う。"""
-    async with browser_lock:
-        page = await browser.get_page()
+    async with browser_page() as page:
         await page.locator(selector).fill(value)
         return {"filled": True}
 
@@ -256,10 +340,17 @@ async def browser_fill_secret(selector: str, env_name: str) -> dict:
     value = os.environ.get(env_name)
     if not value:
         raise ValueError("秘密値が未設定です。")
-    async with browser_lock:
-        page = await browser.get_page()
+    async with browser_page() as page:
         try:
-            await page.locator(selector).fill(value)
+            allowed = browser.config.get("secret_origins", {}).get(env_name, [])
+            # 入力先の要素と同じフレームを確認する。遷移で要素が消えた場合は別の要素へ再試行しない。
+            if not isinstance(allowed, list) or not allowed:
+                raise ValueError("browser.secret_originsにこの変数の入力先を登録してください。")
+            element = await page.locator(selector).element_handle()
+            frame = await element.owner_frame()
+            if not frame or await frame.evaluate("location.origin") not in allowed:
+                raise ValueError("この画面への秘密値の入力は許可されていません。")
+            await element.fill(value)
         except PlaywrightError:
             raise ValueError("秘密値を入力できません。selectorとページの状態を確認してください。") from None
         return {"filled": True}
@@ -268,16 +359,14 @@ async def browser_fill_secret(selector: str, env_name: str) -> dict:
 @mcp.tool()
 async def browser_select(selector: str, values: list[str]) -> dict:
     """select要素をoptionのvalueで選ぶ。単一選択も1件の配列にする。"""
-    async with browser_lock:
-        page = await browser.get_page()
+    async with browser_page() as page:
         return {"selected": await page.locator(selector).select_option(values)}
 
 
 @mcp.tool()
 async def browser_key(key: str, selector: str | None = None) -> dict:
     """Enter、Tab、Control+Aなどを送る。selector省略時は現在フォーカス中の対象へ送る。"""
-    async with browser_lock:
-        page = await browser.get_page()
+    async with browser_page() as page:
         if selector:
             await page.locator(selector).press(key)
         else:
@@ -288,8 +377,7 @@ async def browser_key(key: str, selector: str | None = None) -> dict:
 @mcp.tool()
 async def browser_scroll(x: int = 0, y: int = 600) -> dict:
     """ページをx/yピクセルだけスクロールする。負数で逆方向。実際の移動後座標を返す。"""
-    async with browser_lock:
-        page = await browser.get_page()
+    async with browser_page() as page:
         await page.evaluate("p => {scrollBy(p.x,p.y)}", {"x": x, "y": y})
         return await page.evaluate("({x:scrollX,y:scrollY})")
 
@@ -303,10 +391,11 @@ async def browser_boxes(selector: str) -> dict:
 
 @mcp.tool()
 async def browser_screenshot(mode: Literal["viewport", "full_page", "element"] = "viewport",
-                             selector: str | None = None, highlight_selectors: list[str] | None = None) -> list:
-    """表示範囲・全体・要素を撮影する。highlight_selectorsの順に番号枠を付け、元画像も別保存する。"""
+                             selector: str | None = None, highlight_selectors: list[str] | None = None,
+                             mask_selectors: list[str] | None = None) -> list:
+    """表示範囲・全体・要素を撮影する。mask_selectorsを黒塗りして保存し、highlight_selectorsの順に番号枠を付ける。"""
     async with browser_lock:
-        return await browser.screenshot(mode, selector, highlight_selectors or [])
+        return await browser.screenshot(mode, selector, highlight_selectors or [], mask_selectors or [])
 
 
 @mcp.tool()
@@ -350,7 +439,7 @@ async def lifespan(app):
             await browser.close()
 
 
-app = Starlette(routes=[Mount("/", app=http_app)], lifespan=lifespan)
+app = Starlette(routes=[*mcp.routes(mcp_status, docs_index), Mount("/", app=http_app)], lifespan=lifespan)
 
 
 if __name__ == "__main__":

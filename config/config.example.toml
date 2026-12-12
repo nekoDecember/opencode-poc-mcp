@@ -37,6 +37,10 @@ storage_state = "/data/browser/auth.json"
 font = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
 # browser_fill_secretに許可する環境変数名。不要なら空にする。
 secret_envs = ["INTRANET_USERNAME", "INTRANET_PASSWORD"]
+# 入力先のオリジンを変数ごとに指定する。未登録の変数は入力できない。
+[browser.secret_origins]
+# INTRANET_USERNAME = ["https://login.example.internal"]
+# INTRANET_PASSWORD = ["https://login.example.internal"]
 
 [search]
 enabled = true
@@ -56,3 +60,8 @@ docker = "Docker"
 compose = "Docker Compose"
 gitea = "Gitea"
 mcp = "Model Context Protocol"
+
+[documents]
+# /documents にマウントした資料の版。Git資料は対象の[repositories.ID]に
+# docs_dir = "docs" と version = "1.0" を追加して登録する。
+version = ""

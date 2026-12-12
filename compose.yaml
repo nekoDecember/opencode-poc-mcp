@@ -17,7 +17,7 @@ services:
       - "127.0.0.1:${MCP_PORT:-8000}:8000"
     env_file: .env
     environment:
-      MCP_CONFIG: /config/config.toml
+      MCP_PORT: ${MCP_PORT:-8000}
       http_proxy: ${http_proxy:-${HTTP_PROXY:-}}
       https_proxy: ${https_proxy:-${HTTPS_PROXY:-}}
       no_proxy: ${no_proxy:-${NO_PROXY:-localhost,127.0.0.1}}
@@ -26,14 +26,20 @@ services:
       NO_PROXY: ${no_proxy:-${NO_PROXY:-localhost,127.0.0.1}}
     volumes:
       - type: bind
-        source: ./config/config.toml
-        target: /config/config.toml
+        source: ./config
+        target: /config
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ${SCREENSHOT_HOST_DIR:?Snipping Toolの保存先をWSLの絶対パスで指定してください}
+        source: ${SCREENSHOT_HOST_DIR:-./screenshots}
         target: /screenshots
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DOCS_HOST_DIR:-./docs}
+        target: /documents
         read_only: true
         bind:
           create_host_path: false
@@ -51,5 +57,5 @@ volumes:
   mcp_data:
 networks:
   bridge_common:
-    external: true
-    name: bridge_common
+    external: ${MCP_NETWORK_EXTERNAL:-false}
+    name: ${MCP_NETWORK_NAME:-${COMPOSE_PROJECT_NAME}_private}

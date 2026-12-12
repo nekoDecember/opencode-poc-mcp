@@ -24,12 +24,21 @@ class Repositories:
             if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
                 raise ValueError("認証情報を含まないHTTPSのGit URLを設定してください。")
 
+    def configured(self, repo: str) -> bool:
+        spec = self.config.get("repositories", {}).get(repo)
+        return bool(spec and "gitea.example.internal/YOUR_NAME/" not in spec["url"])
+
     def spec(self, repo: str) -> dict:
+        if not self.configured(repo):
+            raise ValueError("リポジトリが未設定です。.envのGit URLまたはconfig.tomlのrepositoriesを確認してください。")
         return self.config["repositories"][repo]
 
     def path(self, repo: str) -> Path:
         self.spec(repo)
-        return inside(self.root, repo)
+        path = inside(self.root, repo)
+        if not (path / ".git").is_dir():
+            raise ValueError("作業コピーがありません。先にrepo_syncを実行してください。")
+        return path
 
     def run(self, repo: str, *args: str, cwd: Path | None = None, ok=(0,)) -> str:
         spec = self.spec(repo)
@@ -57,7 +66,7 @@ class Repositories:
 
     def sync(self, repo: str) -> dict:
         """最初はclone、以後は作業ツリーがきれいな場合だけfast-forwardする。"""
-        spec, path = self.spec(repo), self.path(repo)
+        spec, path = self.spec(repo), inside(self.root, repo)
         if not path.exists():
             args = ["clone", "--origin", "origin"]
             if spec.get("branch"):
@@ -89,6 +98,7 @@ class Repositories:
         if not self.spec(repo).get("writable", False):
             raise ValueError("このリポジトリは参照専用です。")
         self.check_branch(repo)
+        self.check_origin(repo)
 
     def status(self, repo: str) -> dict:
         return {"repo": repo, "branch": self.branch(repo),
@@ -98,16 +108,18 @@ class Repositories:
     def files(self, repo: str, directory: str = ".", limit: int = 300) -> dict:
         root = self.path(repo)
         folder = inside(root, directory, allow_root=True)
+        if not folder.is_dir():
+            raise ValueError("フォルダを指定してください。")
         found = []
-        for path in sorted(folder.rglob("*")):
-            rel = path.relative_to(root).as_posix()
-            if ".git" in path.relative_to(root).parts or path.is_symlink() or not path.is_file():
-                continue
-            inside(root, rel)
-            found.append(rel)
-            if len(found) > limit:
-                break
-        return {"files": found[:limit], "truncated": len(found) > limit}
+        for base, dirs, names in os.walk(folder):
+            dirs[:] = sorted(d for d in dirs if d.casefold() != ".git" and not (Path(base) / d).is_symlink())
+            for name in sorted(names):
+                path = Path(base) / name
+                if name.casefold() != ".git" and not path.is_symlink() and path.is_file():
+                    found.append(path.relative_to(root).as_posix())
+                    if len(found) > limit:
+                        return {"files": found[:limit], "truncated": True}
+        return {"files": found, "truncated": False}
 
     def read(self, repo: str, path: str) -> str:
         return inside(self.path(repo), path).read_text(encoding="utf-8")
@@ -144,7 +156,7 @@ class Repositories:
             target = inside(self.path(repo), path)
             relative = target.relative_to(self.path(repo)).as_posix()
             if target.is_dir() or (not target.is_file() and
-                    self.run(repo, "ls-files", "--", relative).splitlines() != [relative]):
+                    self.run(repo, "ls-files", "-z", "--", relative) != relative + "\0"):
                 raise ValueError("コミット対象はファイル単位で指定してください。削除済みの管理対象ファイルも指定できます。")
             normalized.append(relative)
         paths = normalized
@@ -165,13 +177,14 @@ class Repositories:
 
     def push(self, repo: str) -> dict:
         self.writable(repo)
-        self.check_origin(repo)
         branch = self.branch(repo)
         self.run(repo, "push", "origin", f"HEAD:refs/heads/{branch}")
         return {"pushed": True, "branch": branch}
 
     def daily_path(self, repo: str) -> str:
-        path = self.spec(repo)["daily_file"]
+        path = self.spec(repo).get("daily_file")
+        if not path:
+            raise ValueError("日報ファイルを設定したリポジトリを選んでください。")
         inside(self.path(repo), path)
         return path
 
@@ -187,13 +200,14 @@ class Repositories:
         if until <= first or clock not in ("committer", "author"):
             raise ValueError("期間とclock(authorまたはcommitter)を確認してください。")
         path = self.daily_path(repo)
-        shas = self.run(repo, "log", "--format=%H", "HEAD", "--", path).splitlines()
+        # -zでコミットを区切る。本文の改行・空行をそのまま保持し、Git起動は1回で済ませる。
+        raw = self.run(repo, "log", "-z", "--format=%H%x00%aI%x00%cI%x00%B", "HEAD", "--", path)
+        fields = iter(raw.split("\0"))
         entries = []
-        for sha in shas:
-            entry = self.metadata(repo, sha)
-            value = entry[f"{clock}_at_jst"]
+        for row in zip(fields, fields, fields, fields):
+            value = row[2 if clock == "committer" else 1]
             if first <= datetime.fromisoformat(value) < until:
-                entries.append(entry)
+                entries.append(self.parse_metadata(*row))
                 if len(entries) > limit:
                     break
         return {"commits": entries[:limit], "truncated": len(entries) > limit,
@@ -202,7 +216,10 @@ class Repositories:
 
     def metadata(self, repo: str, sha: str) -> dict:
         raw = self.run(repo, "show", "-s", "--format=%H%x00%aI%x00%cI%x00%B", sha)
-        commit, author, committer, message = raw.split("\0", 3)
+        return self.parse_metadata(*raw.split("\0", 3))
+
+    @staticmethod
+    def parse_metadata(commit, author, committer, message):
         return {"commit": commit, "author_at_jst": datetime.fromisoformat(author).astimezone(JST).isoformat(),
                 "committer_at_jst": datetime.fromisoformat(committer).astimezone(JST).isoformat(),
                 "message": message.rstrip("\n"), "work_date": None}
@@ -219,3 +236,31 @@ class Repositories:
         diff = (self.run(repo, "diff", parents[0], sha, "--", path) if parents else
                 self.run(repo, "diff-tree", "--root", "--no-commit-id", "-p", sha, "--", path))
         return {**self.metadata(repo, sha), "path": path, "parent": parents[0] if parents else None, "diff": diff}
+
+    def changes(self, repo: str, start: str, end: str, limit: int, clock: str) -> dict:
+        """変更行だけを返す。削除や文面変更から完了を推測しない。"""
+        result = self.history(repo, start, end, limit, clock)
+        path = self.daily_path(repo)
+        for entry in result["commits"]:
+            sha = entry["commit"]
+            patch = self.run(repo, "show", "--format=", "--first-parent", "--diff-merges=first-parent",
+                             "--no-color", "--no-renames", "--unified=0", sha, "--", path)
+            lines = []
+            in_hunk = False
+            for line in patch.splitlines():
+                if line.startswith("@@"):
+                    in_hunk = True
+                if not in_hunk or line[:1] not in ("+", "-"):
+                    continue
+                if len(lines) == 50:
+                    entry["truncated"] = True
+                    break
+                text = line[1:]
+                checkbox = re.match(r"^\s*[-*+]\s+\[([ xX])\]\s+", text)
+                lines.append({"change": "added" if line[0] == "+" else "removed", "text": text[:500],
+                              "checked": checkbox[1] != " " if checkbox else None})
+                if len(text) > 500:
+                    entry["truncated"] = True
+            entry["changes"] = lines
+            entry.setdefault("truncated", False)
+        return result

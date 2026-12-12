@@ -1,5 +1,6 @@
 """画像を読み取り、別ファイルへ注釈を保存する。元画像は変更しない。"""
 
+from math import ceil, floor
 import io
 import json
 from pathlib import Path
@@ -16,12 +17,15 @@ from .common import inside, iso_jst
 FORMATS = {".png", ".jpg", ".jpeg", ".webp"}
 
 
-class Mark(BaseModel):
-    """画像左上からのピクセル座標。numberとlabelは省略できる。"""
+class Region(BaseModel):
+    """左上を原点とする画像のピクセル座標。"""
     x: float = Field(ge=0)
     y: float = Field(ge=0)
     width: float = Field(gt=0)
     height: float = Field(gt=0)
+
+
+class Mark(Region):
     number: int | None = Field(default=None, ge=1)
     label: str = Field(default="", max_length=40)
     color: str = "#e53935"
@@ -49,15 +53,43 @@ class Images:
                 "filename": path.name, "saved_at_jst": iso_jst(path.stat().st_mtime),
                 "saved_at_basis": "filesystem mtime", "width": width, "height": height}
 
-    def recent(self, limit: int) -> list[dict]:
-        root = self.roots["screenshots"]
+    def recent(self, limit: int, source: str = "screenshots") -> list[dict]:
+        root = self.roots[source]
         files = []
         for path in root.rglob("*"):
-            if path.is_file() and path.suffix.lower() in FORMATS:
-                inside(root, path.relative_to(root).as_posix())
-                files.append(path)
-        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        return [self.metadata(p, "screenshots") for p in files[:limit]]
+            if path.suffix.lower() not in FORMATS or path.is_symlink() or not path.is_file():
+                continue
+            if any(p.casefold() == ".git" for p in path.relative_to(root).parts):
+                continue
+            try:
+                files.append((path.stat().st_mtime_ns, path))
+            except FileNotFoundError:
+                continue
+        result = []
+        for _, path in sorted(files, reverse=True):
+            try:
+                result.append(self.metadata(inside(root, path.relative_to(root).as_posix()), source))
+            except (OSError, PILImage.DecompressionBombError):
+                continue
+            if len(result) == limit:
+                break
+        return result
+
+    def redact(self, original: Path, regions: list[Region]) -> Path:
+        if not 1 <= len(regions) <= 100:
+            raise ValueError("黒塗りする範囲を1〜100件指定してください。")
+        with PILImage.open(original) as im:
+            # メタデータやサムネイルも引き継がない。
+            canvas = PILImage.new("RGB", im.size)
+            canvas.paste(im.convert("RGB"))
+        for box in regions:
+            right, bottom = ceil(box.x + box.width), ceil(box.y + box.height)
+            if right > canvas.width or bottom > canvas.height:
+                raise ValueError("黒塗り範囲が画像を超えています。")
+            canvas.paste((0, 0, 0), (floor(box.x), floor(box.y), right, bottom))
+        output = self.new_path("redacted")
+        canvas.save(output)
+        return output
 
     def content(self, path: Path, source: str, root: Path | None = None, **extra) -> list:
         # MCPのImageContentへ変換する。ファイルパスだけを返さない。

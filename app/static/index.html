@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP Console</title>
+<link rel="stylesheet" href="/admin/console.css">
+<script defer src="/admin/console.js"></script>
+</head>
+<body>
+<!-- 光の帯は画面に固定し、スクロールするパネル越しに見せる。 -->
+<svg class="sky" aria-hidden="true" viewBox="0 0 1500 1000" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="air" x2=".9" y2=".65">
+      <stop stop-color="#81d6ff"/><stop offset=".28" stop-color="#d9f3ff"/>
+      <stop offset=".57" stop-color="#c6d4ff"/><stop offset=".85" stop-color="#eee4ff"/><stop offset="1" stop-color="#d8bdff"/>
+    </linearGradient>
+    <radialGradient id="blush" cx="1" cy=".12" r=".6">
+      <stop stop-color="#ffb8ca"/><stop offset=".42" stop-color="#ffd9eb" stop-opacity=".93"/><stop offset="1" stop-color="#edeeff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ice" x1=".03" y1=".53" x2=".68" y2=".2">
+      <stop stop-color="#3597ff"/><stop offset=".2" stop-color="#6cdcff"/><stop offset=".38" stop-color="#ccfdff"/>
+      <stop offset=".61" stop-color="#f7ffff" stop-opacity=".85"/><stop offset="1" stop-color="#bed4ff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1=".8" x2=".52" y2=".25">
+      <stop stop-color="#5148f2"/><stop offset=".27" stop-color="#3378fb"/><stop offset=".58" stop-color="#5acfff"/>
+      <stop offset=".85" stop-color="#d1faff"/><stop offset="1" stop-color="#f3ffff" stop-opacity=".08"/>
+    </linearGradient>
+    <linearGradient id="silk" x1=".1" y1=".9" x2=".9" y2=".28">
+      <stop stop-color="#95ebff"/><stop offset=".38" stop-color="#7494ff"/><stop offset=".65" stop-color="#8376ff"/>
+      <stop offset=".88" stop-color="#d7c5ff"/><stop offset="1" stop-color="#fff5ff"/>
+    </linearGradient>
+    <linearGradient id="violet" x1="1" y1=".55" x2=".38" y2="1">
+      <stop stop-color="#fbdeff"/><stop offset=".18" stop-color="#c399ff"/>
+      <stop offset=".35" stop-color="#9071fc"/><stop offset=".67" stop-color="#426bf5"/><stop offset="1" stop-color="#73e6ff"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="1" y2=".6">
+      <stop stop-color="white" stop-opacity=".06"/><stop offset=".4" stop-color="white" stop-opacity=".95"/><stop offset="1" stop-color="white" stop-opacity=".24"/>
+    </linearGradient>
+    <filter id="haze" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="21"/></filter>
+  </defs>
+  <rect width="1500" height="1000" fill="url(#air)"/>
+  <rect width="1500" height="1000" fill="url(#blush)"/>
+  <path d="M-50 222C450 295 475 710 943 600Q1290 520 1570 120V1100H-50Z" fill="url(#ice)" stroke="url(#rim)" stroke-width="3"/>
+  <path d="M-50 330C310 740 465 220 846 70Q1032 0 1295 -90L-50 -90Z" fill="#eafcff" opacity=".44" filter="url(#haze)"/>
+  <path d="M-50 285C236 410 365 684 778 587S1129 67 1550 241L1550 1100H-50Z" fill="url(#blue)"/>
+  <path d="M-50 355C320 815 720 671 1004 348S1392 156 1580 41" stroke="#f8ffff" stroke-width="49" opacity=".64" fill="none" filter="url(#haze)"/>
+  <path d="M-50 387C260 816 692 650 1000 350S1403 195 1570 46V1100H-50Z" fill="url(#silk)" stroke="url(#rim)" stroke-width="3"/>
+  <path d="M-150 407C410 915 959 497 1303 332Q1403 281 1550 315V1100H-150Z" fill="url(#blue)" opacity=".9"/>
+  <path d="M-20 888C470 575 1064 835 1532 183V1090H-20Z" fill="url(#violet)" stroke="url(#rim)" stroke-width="4"/>
+  <path d="M-50 1000C307 500 1059 1011 1550 404V1100H-50Z" fill="url(#silk)" stroke="url(#rim)" stroke-width="3"/>
+  <path d="M400 1060C754 744 1102 1180 1540 553V1100Z" fill="url(#violet)"/>
+  <path d="M-50 1050Q200 716 660 780T1600 110" fill="none" stroke="#b9f8ff" stroke-width="72" filter="url(#haze)" opacity=".72"/>
+</svg>
+
+<header>
+  <div class="top">
+    <div class="brand"><svg width="40" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="logo" x2=".78" y2="1"><stop stop-color="#73dcff"/><stop offset=".55" stop-color="#1972ff"/><stop offset="1" stop-color="#5c3aea"/></linearGradient>
+      </defs>
+      <rect x="1" y="1" width="38" height="38" rx="12" fill="url(#logo)" stroke="#ffffffaa"/>
+      <path d="M7.5 25.5 20 32.6l12.5-7.1L20 18.3Z" fill="#93f5ff" stroke="#ffffffbd"/>
+      <path d="M7.5 20 20 27.1 32.5 20 20 12.8Z" fill="#b4e1ff" stroke="white"/>
+      <path d="M7.5 14.5 20 21.6 32.5 14.5 20 7.3Z" fill="white"/>
+    </svg>MCP Console</div>
+    <nav hidden>
+      <button data-page="tools" data-icon="all" aria-current="page">ツール管理</button>
+      <button data-page="docs" data-icon="docs">資料の索引</button>
+      <button data-page="settings" data-icon="sliders">接続設定</button>
+    </nav>
+    <div id="connection" hidden><span id="live">稼働中</span>
+      <button id="logout" aria-label="ログアウト" title="ログアウト" data-icon="logout"></button></div>
+  </div>
+</header>
+<main>
+  <section id="login" hidden>
+    <div class="login panel">
+      <div class="tile" data-icon="lock"></div>
+      <h1>管理画面を開く</h1>
+      <p>Docker Composeを起動したフォルダで、次のコマンドを実行してください。</p>
+      <div class="copy"><code>docker compose exec mcp mcp-admin</code><button data-icon="copy" aria-label="コマンドをコピー"></button></div>
+      <p>ターミナルに表示された管理用リンクを同じPCのブラウザで開いてください。サーバーを再起動するとリンクが変わります。</p>
+    </div>
+  </section>
+  <section id="tools" hidden>
+    <div class="heading">
+      <div><h1>ツール管理</h1><p>OpenCodeで使うツールを選べます。</p></div>
+      <div class="actions">
+        <div class="picker" data-icon="sliders"><select id="preset" aria-label="一括設定">
+          <option value="">一括設定</option>
+          <option value="configured">未設定の機能をオフ</option>
+          <option value="readonly">参照のみにする</option>
+          <option value="all">すべて有効にする</option>
+        </select></div>
+        <button id="save" class="btn primary" disabled data-icon="check">変更を保存</button>
+      </div>
+    </div>
+    <div class="layout">
+      <aside>
+        <div class="summary">
+          <div class="label">有効なツール</div>
+          <div class="numbers"><strong id="enabled"></strong><span id="total"></span></div>
+          <svg class="meter" viewBox="0 0 72 72" aria-hidden="true">
+            <defs><linearGradient id="arc" x1="0" y1="0" x2="1" y2="1">
+              <stop stop-color="#1fc5ff"/><stop offset=".55" stop-color="#1976ff"/><stop offset="1" stop-color="#804fff"/>
+            </linearGradient></defs>
+            <circle cx="36" cy="36" r="30" stroke="#697daf30" stroke-width="7" fill="none"/>
+            <circle id="meter" cx="36" cy="36" r="30" stroke="url(#arc)" stroke-width="7" fill="none"
+              pathLength="100" stroke-linecap="round" transform="rotate(-90 36 36)"/>
+            <path d="m24 29 12-7 12 7-12 7zM24 36l12 7 12-7M24 43l12 7 12-7" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+          </svg>
+        </div>
+        <div class="categories"><h2>カテゴリー</h2>
+        <div id="categories"></div></div>
+      </aside>
+      <div class="panel table">
+        <div class="filters">
+          <label class="find"><span data-icon="search"></span><input type="search" maxlength="100" id="query" placeholder="ツール名や説明で検索" aria-label="ツール名や説明で検索"></label>
+          <div class="picker"><select id="filter" aria-label="状態で絞り込む">
+            <option value="all">すべての状態</option><option value="on">有効</option><option value="off">無効</option>
+          </select></div>
+        </div>
+        <div class="row columns"><span>ツール名</span><span>説明</span><span>有効</span></div>
+        <div id="rows"></div>
+        <div class="foot"><span id="count"></span><button id="top">先頭に戻る ↑</button></div>
+      </div>
+    </div>
+    <div id="pending" hidden><span></span><button id="reset">元に戻す</button><button class="btn primary" id="apply">変更を保存</button></div>
+  </section>
+  <section id="docs" hidden>
+    <div class="heading"><div><h1>資料の索引</h1><p>手元の資料を検索できるようにします。資料を変更したら索引を更新してください。</p></div></div>
+    <div id="sources" class="panel"></div>
+    <p>Gitの資料は先に <code>repo_sync</code> で同期してください。索引の更新後は、以前の検索結果のIDは使えません。</p>
+  </section>
+  <section id="settings" hidden>
+    <div class="heading"><div><h1>接続設定</h1><p>OpenCodeの接続先と、各機能の設定状況を確認できます。</p></div>
+      <button class="btn" id="reload" data-icon="refresh">再読み込み</button>
+    </div>
+    <div class="panel settings">
+      <h2>MCPの接続先</h2>
+      <div class="copy"><code id="endpoint"></code><button data-icon="copy" aria-label="接続先をコピー"></button></div>
+      <p>次の設定をOpenCodeの設定ファイルに追加してください。既存のサーバー設定がある場合は、personal-poc の項目だけを追加します。</p>
+      <div class="copy snippet"><code id="snippet"></code><button data-icon="copy" aria-label="OpenCodeの設定をコピー"></button></div>
+      <h2>設定状況</h2>
+      <div id="checks"></div>
+      <p>外部サービスの認証や接続は確認していません。設定は <code>.env</code> で変更し、<code>docker compose up -d</code> を実行してください。</p>
+    </div>
+  </section>
+</main>
+<dialog id="detail"><form method="dialog"><button aria-label="閉じる" data-icon="close"></button></form><div id="info"></div></dialog>
+<div id="notice" role="status" hidden></div>
+</body></html>

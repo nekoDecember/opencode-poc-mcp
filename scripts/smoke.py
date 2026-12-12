@@ -58,6 +58,24 @@ async def exercise(url: str, root: Path, fixture_url: str):
                     return result.structuredContent
                 return json.loads(result.content[0].text)
 
+            status = await call("mcp_status")
+            assert status["screenshots_readable"] and status["external_search"]["key_set"]
+            assert not status["repositories"]["daily"]["cloned"]
+            await call("docs_search", {"terms": ["設定"]}, error=True)
+            index = await call("docs_index")
+            assert index["index"]["files"] == 2, index
+            query = {"terms": ["設定", "locator.click"]}
+            hits = await call("docs_search", query)
+            assert len(hits["matches"]) == 1 and hits["not_indexed"] == ["git:knowledge"], hits
+            hit = hits["matches"][0]
+            assert hit["line"] == 3 and hit["path"] == "guide.md", hit
+            section = await call("docs_read", {"result_id": hit["id"]})
+            assert "タイムアウト" in section["body"]
+            assert not (await call("docs_search", {"terms": ['" OR *']}))["matches"]
+            assert len((await call("docs_search", {"terms": ["設定"]}))["matches"]) == 2
+            await call("docs_index")
+            await call("docs_read", {"result_id": hit["id"]}, error=True)
+            await call("docs_index", {"source": "git:unknown"}, error=True)
             await call("screenshot_list")
             await call("screenshot_get", {"path": "snip.png"}, image=True)
             await call("screenshot_latest", image=True)
@@ -65,11 +83,22 @@ async def exercise(url: str, root: Path, fixture_url: str):
                 "marks": [{"x": 5, "y": 30, "width": 120, "height": 60, "number": 1, "label": "保存"}]}, image=True)
             assert (root / "screenshots/snip.png").read_bytes() == (root / "original.png").read_bytes()
             await call("image_get", {"source": "artifacts", "path": annotated["path"]}, image=True)
+            redaction = {"source": "screenshots", "path": "snip.png",
+                         "regions": [{"x": 0, "y": 0, "width": 20, "height": 20}]}
+            masked = await call("image_redact", redaction, image=True)
+            with Image.open(root / "artifacts" / masked["path"]) as im:
+                assert im.getpixel((19, 19)) == (0, 0, 0) and im.getpixel((20, 20)) == (240, 240, 240)
+            assert (root / "screenshots/snip.png").read_bytes() == (root / "original.png").read_bytes()
+            await call("image_redact", dict(redaction, regions=[]), error=True)
+            assert len((await call("artifact_list"))["images"]) == 2
             await call("screenshot_get", {"path": "../config.toml"}, error=True)
             await call("repo_list")
             await call("repo_sync", {"repo": "knowledge"})
             await call("repo_sync", {"repo": "daily"})
             await call("repo_files", {"repo": "knowledge"})
+            await call("docs_index", {"source": "git:knowledge"})
+            git_docs = await call("docs_search", {"terms": ["task"], "sources": ["git:knowledge"]})
+            assert git_docs["matches"][0]["path"] == "daily.md"
             await call("repo_read", {"repo": "knowledge", "path": "daily.md"})
             # 別ファイルの変更が混ざらないことも確認する。
             await call("repo_write", {"repo": "knowledge", "path": "other.md", "content": "keep uncommitted"})
@@ -99,6 +128,29 @@ async def exercise(url: str, root: Path, fixture_url: str):
             assert "task" in old["text"]
             diff = await call("daily_diff", {"repo": "daily", "commit": current["head"]})
             assert "+- [x] task" in diff["diff"]
+            changes = await call("daily_changes", {"repo": "daily", "start": "2026-11-10", "end": "2026-11-16"})
+            assert changes["commits"][0]["changes"][0]["checked"] is True, changes
+            await call("daily_changes", {"repo": "daily", "start": "2026-11-16", "end": "2026-11-01"}, error=True)
+            # 2件目は予定を追加して完了済みの行を外す。削除行とチェック状態を区別する。
+            # テスト用のGit接続先は共通なので、先ほど保存した手順書も取り込んでおく。
+            run("git", "pull", "--ff-only", str(root / "remote.git"), "main", cwd=root / "seed")
+            (root / "seed/daily.md").write_text("- [ ] 次の作業\n会議のメモ\n")
+            git_env = {**os.environ, "GIT_AUTHOR_DATE": "2026-11-17T00:00:00+09:00",
+                       "GIT_COMMITTER_DATE": "2026-11-17T00:00:00+09:00"}
+            run("git", "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "-am",
+                "日報\n\n更新", cwd=root / "seed", env=git_env)
+            run("git", "push", str(root / "remote.git"), "main", cwd=root / "seed")
+            await call("repo_sync", {"repo": "daily"})
+            period = {"repo": "daily", "start": "2026-11-16", "end": "2026-11-17"}
+            history = await call("daily_changes", period)
+            assert len(history["commits"]) == 2
+            newest = history["commits"][0]
+            assert newest["message"] == "日報\n\n更新"
+            assert [(v["change"], v["checked"]) for v in newest["changes"]] == [
+                ("removed", True), ("added", False), ("added", None)]
+            assert (await call("daily_history", dict(period, limit=1)))["truncated"]
+            await call("browser_navigate", {"url": fixture_url.replace("127.0.0.1", "localhost")})
+            await call("browser_fill_secret", {"selector": "#password", "env_name": "SMOKE_SECRET"}, error=True)
             await call("browser_navigate", {"url": fixture_url})
             snapshot = await call("browser_snapshot")
             assert any(t["tag"] == "button" for t in snapshot["targets"])
@@ -108,10 +160,30 @@ async def exercise(url: str, root: Path, fixture_url: str):
             await call("browser_key", {"key": "Tab", "selector": "#name"})
             await call("browser_click", {"selector": "#save"})
             assert "saved" in (await call("browser_snapshot"))["text"]
+            await call("browser_wait", {"selector": "#result"})
             await call("browser_boxes", {"selector": "#save"})
+            await call("browser_screenshot", {"mask_selectors": ["#missing"]}, error=True)
+            hidden = await call("browser_screenshot", {"mask_selectors": ["#password"], "highlight_selectors": ["#save"]}, image=True)
+            box = (await call("browser_boxes", {"selector": "#password"}))["viewport"]
+            for file in (hidden["path"], hidden["original"]["path"]):
+                with Image.open(root / "artifacts" / file) as im:
+                    assert im.getpixel((int(box["x"] + 10), int(box["y"] + 10)))[:3] == (0, 0, 0)
             shot = await call("browser_screenshot", {"highlight_selectors": ["#save"]}, image=True)
             assert shot["original"]["path"] != shot["path"] and len(shot["marks"]) == 1
             (root / "preview.png").write_bytes((root / "artifacts" / shot["path"]).read_bytes())
+            manual_args = {"repo": "knowledge", "directory": "manuals/操作方法", "title": "保存方法",
+                           "steps": [{"instruction": "画面を開きます。"}, {"instruction": "保存します。", "image": hidden["path"]}]}
+            await call("manual_create", dict(manual_args, repo="daily"), error=True)
+            await call("manual_create", dict(manual_args, steps=[{"instruction": "test", "image": "missing.png"}]), error=True)
+            assert not (root / "repos/knowledge/manuals").exists()
+            manual = await call("manual_create", manual_args)
+            assert manual["paths"] == ["manuals/操作方法/README.md", "manuals/操作方法/assets/step-02.png"]
+            assert not manual["committed"]
+            await call("manual_create", manual_args, error=True)
+            assert "](assets/step-02.png)" in (root / "repos/knowledge" / manual["paths"][0]).read_text()
+            assert (root / "repos/knowledge" / manual["paths"][1]).read_bytes() == (root / "artifacts" / hidden["path"]).read_bytes()
+            saved = await call("repo_commit", {"repo": "knowledge", "paths": manual["paths"], "message": "manual test", "push": False})
+            assert saved["committed"] and not saved["pushed"]
             await call("browser_scroll", {"y": 200})
             await call("browser_screenshot", {"mode": "full_page", "highlight_selectors": ["#save"]}, image=True)
             await call("browser_screenshot", {"mode": "element", "selector": "#save", "highlight_selectors": ["#save"]}, image=True)
@@ -139,6 +211,11 @@ def main():
         root = Path(temp)
         for part in ("screenshots", "artifacts", "repos", "browser", "seed"):
             (root / part).mkdir()
+        (root / "documents").mkdir()
+        (root / "documents/guide.md").write_text("# Introduction\nFirst\n## 設定方法\nlocator.click タイムアウト")
+        (root / "documents/info.txt").write_text("その他の設定")
+        (root / "documents/escape.md").symlink_to(root / "config.toml")
+        (root / "screenshots/corrupt.png").write_bytes(b"invalid")
         Image.new("RGB", (640, 320), "#f0f0f0").save(root / "screenshots/snip.png")
         shutil.copyfile(root / "screenshots/snip.png", root / "original.png")
         run("git", "init", "--bare", "--initial-branch=main", str(root / "remote.git"))
@@ -220,14 +297,16 @@ def main():
         if not template.exists():
             template = Path(__file__).resolve().parents[1] / "config/config.example.toml"
         config = template.read_text().replace("/screenshots", str(root / "screenshots")).replace("/data/", f"{root}/")
-        config = config.replace("https://gitea.example.internal/YOUR_NAME/knowledge.git", git_url)
-        config = config.replace("https://gitea.example.internal/YOUR_NAME/daily.git", git_url)
         config = config.replace("https://api.tavily.com/search", fixture_url + "/search")
         config = config.replace('["INTRANET_USERNAME", "INTRANET_PASSWORD"]', '["SMOKE_SECRET"]')
         # 固定ポートはこのコンテナ内だけで使用する。
         config = config.replace('host = "0.0.0.0"', 'host = "127.0.0.1"')
+        config = config.replace("[paths]", f'[paths]\ndocuments = "{root}/documents"\nindex = "{root}/docs.db"')
+        config = config.replace("[browser.secret_origins]", f'[browser.secret_origins]\nSMOKE_SECRET = ["{fixture_url}"]')
         (root / "config.toml").write_text(config)
         env = {**os.environ, "MCP_CONFIG": str(root / "config.toml"), "GITEA_USERNAME": "smoke", "GITEA_PASSWORD": "fixture-password",
+               "KNOWLEDGE_REPO_URL": git_url, "KNOWLEDGE_REPO_BRANCH": "main", "KNOWLEDGE_DOCS_DIR": ".",
+               "DAILY_REPO_URL": git_url, "DAILY_REPO_BRANCH": "main", "DAILY_FILE": "daily.md", "INTRANET_ORIGIN": "",
                "GIT_SSL_CAINFO": str(root / "cert.pem"), "TAVILY_API_KEY": "fixture-key", "SMOKE_SECRET": "fixture-secret"}
         for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
             env.pop(name, None)
@@ -259,7 +338,7 @@ def main():
                 process.terminate()
                 process.wait(timeout=10)
                 text = log.read_text()
-                assert "fixture-password" not in text and "fixture-key" not in text
+                assert "fixture-password" not in text and "fixture-key" not in text and "fixture-secret" not in text
                 fixture.shutdown()
                 git_server.shutdown()
 
