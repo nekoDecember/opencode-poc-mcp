@@ -83,11 +83,74 @@ async def check(key):
             assert await page.locator("#enabled").inner_text() == "44"
             assert await page.locator("button[aria-label=mcp_status]").is_disabled()
             await capture("console")
+            await page.click("#add-python")
+            example = await page.input_value("#python-code")
+            await page.fill("#python-code",example.replace("count_chars","mcp_status"))
+            await page.click("#register-python")
+            await page.wait_for_selector("#python-error:has-text('同じ名前')")
+            await page.fill("#python-code",example)
+            await page.click("#register-python")
+            await page.wait_for_selector(".name:has-text('count_chars')")
+            async with streamablehttp_client(BASE + "/mcp") as (read, write, _):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    assert len((await client.list_tools()).tools) == 45
+                    answer = await client.call_tool("count_chars", {"text":"あいう"})
+                    assert not answer.isError and answer.content[0].text == "3", answer
+                    assert (await client.call_tool("count_chars", {})).isError
+                    await page.click('[role=switch][aria-label=count_chars]')
+                    await page.click("#save")
+                    await page.wait_for_selector("#save:disabled")
+                    assert (await client.call_tool("count_chars", {"text":"A"})).isError
+            await page.click(".name:has-text('count_chars')")
+            page.once("dialog",lambda dialog: dialog.accept())
+            await page.get_by_text("ツールを削除",exact=True).click()
+            await page.wait_for_selector(".name:has-text('count_chars')",state="detached")
+            await page.locator("#categories button").first.click()
             await page.emulate_media(color_scheme="dark")
             await capture("dark")
             await page.emulate_media(reduced_motion="reduce")
             await page.locator('[data-page="settings"]').click()
             await capture("settings")
+            # Chromiumのブラウザ内ファイルを使い、利用者の設定には触れない。
+            await page.evaluate("""async () => {
+              window.testFile = await (await navigator.storage.getDirectory()).getFileHandle("opencode.jsonc",{create:true});
+              window.showOpenFilePicker = async () => [testFile];
+              window.writeTest = async text => {
+                const writer = await testFile.createWritable();
+                await writer.write(text);
+                await writer.close();
+              };
+            }""")
+            original = '{"other":{"mcp":{}},/*comment*/"mcp":{"servers":{\n// keep\n"first":{"url":"https://example.org"},},},}'
+            await page.evaluate("text => writeTest(text)",original)
+            await page.click("#pick-config")
+            await page.wait_for_selector("#registered:has-text('first')")
+            await page.fill("#server-source","https://example.com/mcp")
+            assert await page.input_value("#server-name") == "example-com"
+            await page.fill("#server-name","first")
+            assert await page.is_disabled("#save-server")
+            await page.fill("#server-name","second")
+            await page.click("#save-server")
+            await page.wait_for_selector("#registered:has-text('second')")
+            saved = await page.evaluate("async () => (await testFile.getFile()).text()")
+            assert '/*comment*/' in saved and '// keep' in saved and '"second"' in saved and '"first"' in saved
+            await page.click("#use-personal")
+            await page.evaluate("() => writeTest('{}')")
+            await page.click("#save-server")
+            await page.wait_for_selector("#server-result:has-text('選び直し')")
+            assert await page.evaluate("async () => (await testFile.getFile()).text()") == "{}"
+            await page.click("#new-config")
+            await page.fill("#server-source",'{"mcpServers":{"demo":{"command":"npx","args":["test"],"env":{"KEY":"value"}}}}')
+            async with page.expect_download() as download:
+                await page.click("#save-server")
+            path = await (await download.value).path()
+            assert json.loads(path.read_text())["mcp"]["servers"]["demo"] == {
+                "type":"local","command":["npx","test"],"environment":{"KEY":"value"}}
+            await page.fill("#server-source","javascript:alert(1)")
+            assert await page.is_disabled("#save-server")
+            await page.click("#clear-server")
+
             await page.locator('[data-page="tools"]').click()
             await page.emulate_media(reduced_motion="no-preference")
             await page.emulate_media(color_scheme="light")
@@ -102,7 +165,7 @@ async def check(key):
             assert await page.locator("#rows .row").count() == 1
             await page.locator(".name").click()
             await page.wait_for_selector("dialog[open]")
-            await page.get_by_label("閉じる").click()
+            await page.locator("#detail").get_by_label("閉じる").click()
             await page.wait_for_selector("dialog[open]",state="hidden")
             await page.locator("#rows .switch").click()
             await page.locator("#reset").click()
@@ -165,12 +228,17 @@ def main():
         (root / "config.toml").write_text(s)
         with service(root) as key:
             asyncio.run(check(key))
+            with httpx.Client(base_url=BASE, trust_env=False, headers={"Authorization":"Bearer "+key}) as http:
+                change = {"action":"add","code":"def persisted(n: int = 1):\n    '数を返す。'\n    return n",
+                          "revision":http.get("/admin/api").json()["revision"]}
+                assert http.post("/admin/api",json=change).is_success
         with service(root) as new_key:
             assert new_key != key
             with httpx.Client(base_url=BASE, trust_env=False) as http:
                 assert http.get("/admin/api", headers={"Authorization":"Bearer "+key}).status_code == 401
                 data = http.get("/admin/api", headers={"Authorization":"Bearer "+new_key}).json()
-                assert all(t["enabled"] == t["read"] for t in data["tools"])
+                assert all(t["enabled"] == t["read"] for t in data["tools"] if not t["custom"])
+                assert any(t["name"] == "persisted" and t["custom"] for t in data["tools"])
                 assert data["status"]["documents"]["local"]["index"]["files"] == 1
         assert key not in (root / "service.log").read_text()
         print("管理画面の認証、検索、切り替え、直接実行の拒否、競合、索引、再起動、モバイル表示を確認しました。")

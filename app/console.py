@@ -1,6 +1,8 @@
 """MCPと管理画面で同じツール一覧・実行許可を使う。"""
 
+import asyncio
 import json
+from .python_tools import PythonTool
 from pathlib import Path
 import secrets
 
@@ -43,6 +45,13 @@ class ManagedMCP(FastMCP):
         super().__init__(*args, **kwargs)
         directory.mkdir(exist_ok=True, parents=True)
         self.policy_file = directory / "disabled.json"
+        self.custom_path = directory / "python-tools.json"
+        self.custom = {}
+        self.slots = asyncio.Semaphore(3)
+        if self.custom_path.exists():
+            for code in json.loads(self.custom_path.read_text()):
+                item = PythonTool(code)
+                self.custom[item.tool.name] = item
         self.disabled = set()
         if self.policy_file.exists():
             values = json.loads(self.policy_file.read_text())
@@ -56,12 +65,42 @@ class ManagedMCP(FastMCP):
         path.write_text(self.key)
         self.revision = secrets.token_hex(12)
 
+    async def catalog(self):
+        tools = await super().list_tools()
+        names = {t.name for t in tools}
+        return tools + [v.tool for k,v in self.custom.items() if k not in names]
+
+    def change_python(self, change, names):
+        updated = self.custom.copy()
+        if change["action"] == "add":
+            item = PythonTool(change.get("code"))
+            name = item.tool.name
+            if name in names:
+                raise ValueError("同じ名前のツールがあります。関数名を変更してください。")
+            updated[name] = item
+        elif change["action"] == "delete" and isinstance(change.get("name"), str) and change["name"] in updated:
+            del updated[change["name"]]
+        else:
+            raise ValueError("追加したツールを選んでください。")
+        tmp = self.custom_path.with_suffix(".tmp")
+        tmp.touch(mode=0o600)
+        tmp.write_text(json.dumps([item.code for item in updated.values()], ensure_ascii=False))
+        tmp.replace(self.custom_path)
+        self.custom = updated
+        self.revision = secrets.token_hex(12)
+
     async def list_tools(self):
-        return [tool for tool in await super().list_tools() if tool.name not in self.disabled]
+        return [tool for tool in await self.catalog() if tool.name not in self.disabled]
 
     async def call_tool(self, name, arguments):
         if name in self.disabled:
             raise ValueError("このツールは管理画面で無効になっています。")
+        if name in self.custom and not any(t.name == name for t in await super().list_tools()):
+            item = self.custom[name]
+            async with self.slots:
+                if name in self.disabled or self.custom.get(name) is not item:
+                    raise ValueError("ツールの設定が変更されました。")
+                return await item.run(arguments)
         return await super().call_tool(name, arguments)
 
     def routes(self, status, index):
@@ -70,7 +109,7 @@ class ManagedMCP(FastMCP):
 
         async def asset(request):
             name = request.path_params.get("file", "index.html")
-            if name not in ("index.html", "console.js", "console.css"):
+            if name not in ("index.html", "console.js", "servers.js", "console.css"):
                 return JSONResponse({}, status_code=404)
             return FileResponse(Path(__file__).with_name("static") / name, headers=HEADERS)
 
@@ -87,7 +126,7 @@ class ManagedMCP(FastMCP):
             if not secrets.compare_digest(auth, ("Bearer " + self.key).encode()):
                 return error("管理用リンクを取得し直してください。", 401)
 
-            tools = await super(ManagedMCP, self).list_tools()
+            tools = await self.catalog()
             names = {tool.name for tool in tools}
             if request.method == "POST":
                 if request.headers.get("content-type") != "application/json":
@@ -98,7 +137,15 @@ class ManagedMCP(FastMCP):
                     return error("設定を読み取れません。")
                 if not isinstance(change, dict) or change.get("revision") != self.revision:
                     return error("別の画面で設定が変わりました。再読み込みしてください。", 409)
-                if "source" in change:
+                if "action" in change:
+                    try:
+                        self.change_python(change, names)
+                    except (ValueError, RecursionError) as exc:
+                        return error(str(exc))
+                    except OSError:
+                        return error("ツールを保存できません。保存先を確認してください。")
+                    tools = await self.catalog()
+                elif "source" in change:
                     if "docs_index" in self.disabled or not isinstance(change["source"], str):
                         return error("資料の索引作成を有効にしてください。", 403)
                     try:
@@ -124,7 +171,8 @@ class ManagedMCP(FastMCP):
             return JSONResponse({
                 "status": current, "revision": self.revision, "opencode": opencode,
                 "tools": [{"name": t.name, "description": t.description, "schema": t.inputSchema,
-                           "configured": configured(t.name, current), "enabled": t.name not in self.disabled,
+                           "custom": t.name in self.custom and self.custom[t.name].tool is t,
+                           "configured": True if t.name in self.custom else configured(t.name, current), "enabled": t.name not in self.disabled,
                            "read": t.name in READ_ONLY} for t in tools],
             }, headers=HEADERS)
 

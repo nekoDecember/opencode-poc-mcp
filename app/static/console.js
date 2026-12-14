@@ -2,9 +2,10 @@
 const $ = s => document.querySelector(s);
 const groups = {
   all: "すべて", docs: "資料検索", image: "画像・手順書", repo: "Git", daily: "日報",
-  browser: "ブラウザ", search: "外部検索", mcp: "システム"
+  browser: "ブラウザ", search: "外部検索", mcp: "システム", custom:"追加したツール"
 };
 const icons = {
+  custom:"M8 6l-6 6 6 6M16 6l6 6-6 6M14 3l-4 18",
   sliders:"M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M17 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0",
   docs_index:"M5 3h10l4 4v4m-5-8v5h5M5 3v18h7M8 12h4M8 16h3m7-2v7m-3.5-3.5h7",
   docs_search:"M5 3h10l4 4v4M14 3v5h5M5 3v18h6M17.5 15.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M17 18l4 4",
@@ -44,6 +45,7 @@ function icon(key) {
 }
 for (const el of document.querySelectorAll("[data-icon]")) el.prepend(icon(el.dataset.icon));
 function group(tool) {
+  if (tool.custom) return "custom";
   const prefix = tool.name.split("_")[0];
   if (prefix === "external") return "search";
   return ["screenshot","manual","artifact"].includes(prefix) ? "image" : prefix;
@@ -67,7 +69,10 @@ function notify(message, error=false) {
 function logout() {
   sessionStorage.removeItem("mcp-key");
   key = null;
+  document.dispatchEvent(new Event("console-logout"));
   $("#detail").close();
+  $("#python-dialog").close();
+  $("#python-code").value = $("#python-code").defaultValue;
   $("#login").hidden = false;
   for (const el of document.querySelectorAll("nav,#connection,#tools,#settings,#docs,#pending")) el.hidden = true;
   model = null;
@@ -100,7 +105,12 @@ async function request(change) {
     else show($("nav [aria-current]").dataset.page);
     render();
     if (change) notify(change.source ? "索引を更新しました。" : "保存しました。一覧が変わらない場合はOpenCodeを再接続してください。");
+    return true;
   } catch (err) {
+    if (change?.action === "add" && model) {
+      $("#python-error").textContent = err.message;
+      return false;
+    }
     if (!model) $("#login").hidden = false;
     $("#live").textContent = "要確認";
     $("#live").classList.add("error");
@@ -132,6 +142,16 @@ function details(tool) {
   }
   if (schema.$defs) info.append(element("pre",JSON.stringify(schema.$defs,null,2)));
   if (!Object.keys(schema.properties || {}).length) info.append(element("p","引数はありません。"));
+  if (tool.custom) {
+    const remove = element("button","ツールを削除","btn");
+    remove.onclick = async () => {
+      if (dirty()) return alert("変更を保存するか、元に戻してから削除してください。");
+      if (!confirm(tool.name+" を削除しますか？ 登録したコードも削除されます。")) return;
+      $("#detail").close();
+      await request({action:"delete",name:tool.name});
+    };
+    info.append(remove);
+  }
   $("#detail").showModal();
 }
 function renderRows() {
@@ -255,6 +275,26 @@ function render() {
 for (const tab of document.querySelectorAll("nav button")) tab.onclick = () => {
   if (dirty() && tab.dataset.page !== "tools") return notify("変更を保存するか、元に戻してから移動してください。");
   show(tab.dataset.page);
+};
+$("#add-python").onclick = () => {
+  if (dirty()) return notify("変更を保存するか、元に戻してから追加してください。");
+  $("#python-error").textContent = "";
+  $("#python-dialog").showModal();
+  $("#python-code").select();
+};
+$("#register-python").onclick = async () => {
+  const dialog = $("#python-dialog"), code = $("#python-code");
+  dialog.inert = true;
+  try {
+    if (await request({action:"add",code:code.value})) {
+      dialog.close();
+      code.value = code.defaultValue;
+      active = "custom";
+      $("#query").value = "";
+      $("#filter").value = "all";
+      render();
+    }
+  } finally { dialog.inert = false; }
 };
 $("#filter").onchange = $("#query").oninput = renderRows;
 $("#save").onclick = $("#apply").onclick = () => request({disabled:[...disabled]});

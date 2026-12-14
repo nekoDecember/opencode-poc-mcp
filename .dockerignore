@@ -14,5 +14,6 @@ config/*
 !app/static/
 !app/static/index.html
 !app/static/console.js
+!app/static/servers.js
 !app/static/console.css
 !opencode.example.jsonc

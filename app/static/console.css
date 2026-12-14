@@ -269,3 +269,21 @@ dialog pre {font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;backgroun
 .snippet {align-items:flex-start;margin-top:12px}
 .snippet code {white-space:pre-wrap;min-width:0;padding-block:6px}
 .snippet button {flex:none}
+
+#add-server {border-bottom:1px solid var(--line);padding-bottom:24px;overflow-wrap:anywhere}
+#add-server label {display:block;font-weight:600;margin:18px 0 6px}
+#server-source,#server-name {display:block;box-sizing:border-box;width:100%;font:inherit;color:inherit;border:1px solid var(--edge);background:var(--mist);border-radius:14px;padding:10px 14px}
+#server-source {resize:vertical;font-family:monospace}
+#server-name {max-width:380px}
+#server-name:focus {box-shadow:0 0 0 3px #2282ff52}
+.server-actions {display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+#use-personal {color:var(--blue);margin-top:8px;font-size:13px}
+#server-result {font-weight:600;color:var(--blue)}
+#server-preview {white-space:pre-wrap}
+
+.actions {flex-wrap:wrap}
+#python-dialog {width:min(660px,94vw)}
+#python-code {box-sizing:border-box;width:100%;margin-top:16px;border-radius:14px;border:1px solid var(--edge);background:var(--mist);color:inherit;padding:14px;font:14px/1.55 monospace;resize:vertical}
+#python-error {font-weight:600;overflow-wrap:anywhere}
+#register-python {margin-top:14px}
+.tile.custom {background:#5651ca;color:white}

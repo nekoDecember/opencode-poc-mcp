@@ -6,6 +6,7 @@
 <title>MCP Console</title>
 <link rel="stylesheet" href="/admin/console.css">
 <script defer src="/admin/console.js"></script>
+<script defer src="/admin/servers.js"></script>
 </head>
 <body>
 <!-- 光の帯は画面に固定し、スクロールするパネル越しに見せる。 -->
@@ -87,6 +88,7 @@
     <div class="heading">
       <div><h1>ツール管理</h1><p>OpenCodeで使うツールを選べます。</p></div>
       <div class="actions">
+        <button class="btn" id="add-python">＋ Pythonツールを追加</button>
         <div class="picker" data-icon="sliders"><select id="preset" aria-label="一括設定">
           <option value="">一括設定</option>
           <option value="configured">未設定の機能をオフ</option>
@@ -138,6 +140,27 @@
       <button class="btn" id="reload" data-icon="refresh">再読み込み</button>
     </div>
     <div class="panel settings">
+      <div id="add-server">
+        <h2>OpenCodeにMCPを追加</h2>
+        <p>OpenCode V2の設定ファイルを選んでください。内容はブラウザ内で処理します。</p>
+        <div class="server-actions">
+          <button class="btn" id="pick-config">設定ファイルを選ぶ</button>
+          <input hidden type="file" id="config-file" accept=".json,.jsonc">
+          <button class="btn" id="new-config">新規作成</button>
+        </div>
+        <p id="registered"></p>
+        <label for="server-source">接続先のURLまたは配布元の設定（JSON）</label>
+        <textarea id="server-source" rows="3" spellcheck="false" autocomplete="off" placeholder="https://example.com/mcp"></textarea>
+        <button id="use-personal">このMCP（personal-poc）を入力</button>
+        <label for="server-name">登録名</label>
+        <input id="server-name" autocomplete="off" spellcheck="false" placeholder="自動入力後に変更できます">
+        <p id="server-preview"></p>
+        <div class="server-actions">
+          <button class="btn primary" id="save-server" disabled>追加して保存</button>
+          <button class="btn" id="clear-server">入力を消す</button>
+        </div>
+        <p role="status" id="server-result"></p>
+      </div>
       <h2>MCPの接続先</h2>
       <div class="copy"><code id="endpoint"></code><button data-icon="copy" aria-label="接続先をコピー"></button></div>
       <p>次の設定をOpenCodeの設定ファイルに追加してください。既存のサーバー設定がある場合は、personal-poc の項目だけを追加します。</p>
@@ -148,6 +171,18 @@
     </div>
   </section>
 </main>
+<dialog id="python-dialog" aria-labelledby="python-title">
+  <form method="dialog"><button aria-label="閉じる" data-icon="close"></button></form>
+  <h2 id="python-title">Pythonツールを追加</h2>
+  <p>例を編集するか、関数を1つ貼り付けてください。関数名がツール名になり、説明と引数の型も自動で登録されます。</p>
+  <textarea id="python-code" aria-label="Pythonコード" rows="10" maxlength="32000" spellcheck="false" autocomplete="off">def count_chars(text: str) -> int:
+    """空白を含む文字数を返します。"""
+    return len(text)</textarea>
+  <p>引数には str、int、float、bool、list、dict が使えます。import は関数内に書いてください。</p>
+  <p>登録するとMCPから呼び出せます。コードはコンテナ内のファイルやネットワークにアクセスできます。信頼できるコードだけを登録してください。</p>
+  <p role="alert" id="python-error"></p>
+  <button class="btn primary" id="register-python">ツールを登録</button>
+</dialog>
 <dialog id="detail"><form method="dialog"><button aria-label="閉じる" data-icon="close"></button></form><div id="info"></div></dialog>
 <div id="notice" role="status" hidden></div>
 </body></html>
